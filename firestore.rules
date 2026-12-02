@@ -48,15 +48,15 @@ service cloud.firestore {
     }
 
     function isClientDocOwner(data) {
-      return isVerified() && (
+      return isSignedIn() && (
         data.createdByUid == request.auth.uid ||
         ('ownerUid' in data && data.ownerUid != '' && data.ownerUid == request.auth.uid) ||
-        (data.contactEmail != '' && data.contactEmail == request.auth.token.email)
+        (request.auth.token.email != null && data.contactEmail != '' && data.contactEmail == request.auth.token.email)
       );
     }
 
     function canAccessClient(clientId) {
-      return isVerified()
+      return isSignedIn()
         && exists(/databases/$(database)/documents/clientAccounts/$(clientId))
         && (isAdmin() || isClientDocOwner(get(/databases/$(database)/documents/clientAccounts/$(clientId)).data));
     }
@@ -88,6 +88,53 @@ service cloud.firestore {
         && (!('note' in data) || (data.note is string && data.note.size() <= 160))
         && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
         && data.createdAt is timestamp;
+    }
+
+    function isValidGoogleReviewConfig(gr) {
+      return gr is map
+        && gr.keys().hasAll([
+          'connected',
+          'sourceMode',
+          'businessName',
+          'placeId',
+          'formattedAddress',
+          'reviewUrl',
+          'connectedGoogleEmail',
+          'headline',
+          'subheadline',
+          'posterMediaUrl',
+          'posterMediaAssetId',
+          'linkedPromotionId',
+          'updatedAt'
+        ])
+        && gr.keys().hasOnly([
+          'connected',
+          'sourceMode',
+          'businessName',
+          'placeId',
+          'formattedAddress',
+          'reviewUrl',
+          'connectedGoogleEmail',
+          'headline',
+          'subheadline',
+          'posterMediaUrl',
+          'posterMediaAssetId',
+          'linkedPromotionId',
+          'updatedAt'
+        ])
+        && gr.connected is bool
+        && gr.sourceMode in ['google_oauth', 'manual']
+        && gr.businessName is string && gr.businessName.size() <= 140
+        && gr.placeId is string && gr.placeId.size() <= 160
+        && gr.formattedAddress is string && gr.formattedAddress.size() <= 240
+        && gr.reviewUrl is string && gr.reviewUrl.size() <= 500
+        && gr.connectedGoogleEmail is string && gr.connectedGoogleEmail.size() <= 200
+        && gr.headline is string && gr.headline.size() <= 120
+        && gr.subheadline is string && gr.subheadline.size() <= 200
+        && gr.posterMediaUrl is string && gr.posterMediaUrl.size() <= 1000
+        && gr.posterMediaAssetId is string && gr.posterMediaAssetId.size() <= 128
+        && gr.linkedPromotionId is string && gr.linkedPromotionId.size() <= 128
+        && gr.updatedAt is string && gr.updatedAt.size() <= 60;
     }
 
     function isValidClientAccount(data) {
@@ -124,6 +171,8 @@ service cloud.firestore {
           'rotationRatioLabel',
           'adActiveSince',
           'lastPublishedAt',
+          'googleReview',
+          'publicDisplayKey',
           'createdByUid',
           'createdAt',
           'updatedAt'
@@ -149,6 +198,8 @@ service cloud.firestore {
         && (!('rotationRatioLabel' in data) || (data.rotationRatioLabel is string && data.rotationRatioLabel.size() <= 120))
         && (!('adActiveSince' in data) || (data.adActiveSince is string && data.adActiveSince.size() <= 60))
         && (!('lastPublishedAt' in data) || (data.lastPublishedAt is string && data.lastPublishedAt.size() <= 60))
+        && (!('googleReview' in data) || isValidGoogleReviewConfig(data.googleReview))
+        && (!('publicDisplayKey' in data) || (isValidId(data.publicDisplayKey) && data.publicDisplayKey.size() >= 16))
         && isValidId(data.createdByUid)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -255,6 +306,15 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMenuItemOption(opt) {
+      return opt is map
+        && opt.keys().hasAll(['id', 'label', 'price'])
+        && opt.keys().hasOnly(['id', 'label', 'price'])
+        && opt.id is string && opt.id.size() >= 1 && opt.id.size() <= 128
+        && opt.label is string && opt.label.size() >= 1 && opt.label.size() <= 80
+        && (opt.price is int || opt.price is float) && opt.price >= 0 && opt.price <= 50000;
+    }
+
     function isValidMenuItemRecord(data) {
       return data.keys().hasAll([
           'id',
@@ -288,6 +348,7 @@ service cloud.firestore {
           'description',
           'dietaryNotes',
           'price',
+          'options',
           'mediaUrl',
           'mediaAssetId',
           'available',
@@ -316,6 +377,11 @@ service cloud.firestore {
         && data.description is string && data.description.size() <= 500
         && data.dietaryNotes is string && data.dietaryNotes.size() <= 120
         && (data.price is int || data.price is float) && data.price >= 0 && data.price <= 50000
+        && (!('options' in data) || (
+          data.options is list
+          && data.options.size() <= 30
+          && (data.options.size() == 0 || isValidMenuItemOption(data.options[0]))
+        ))
         && data.mediaUrl is string && data.mediaUrl.size() <= 1000
         && data.mediaAssetId is string && data.mediaAssetId.size() <= 128
         && data.available is bool
@@ -359,6 +425,7 @@ service cloud.firestore {
           'mediaAssetId',
           'active',
           'sortOrder',
+          'returnTimerSec',
           'createdAt',
           'updatedAt'
         ])
@@ -376,6 +443,7 @@ service cloud.firestore {
         && data.mediaAssetId is string && data.mediaAssetId.size() <= 128
         && data.active is bool
         && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && (!('returnTimerSec' in data) || (data.returnTimerSec is int && data.returnTimerSec >= 3 && data.returnTimerSec <= 300))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -445,6 +513,8 @@ service cloud.firestore {
           'orientation',
           'pairingCode',
           'status',
+          'kioskToken',
+          'pairedAt',
           'sortOrder',
           'createdAt',
           'updatedAt'
@@ -458,6 +528,8 @@ service cloud.firestore {
         && data.orientation in ['portrait-9-16', 'landscape-10']
         && data.pairingCode is string && data.pairingCode.size() >= 1 && data.pairingCode.size() <= 24
         && data.status in ['active', 'paused']
+        && (!('kioskToken' in data) || (data.kioskToken is string && data.kioskToken.size() <= 128 && data.kioskToken.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('pairedAt' in data) || (data.pairedAt is string && data.pairedAt.size() <= 60))
         && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 5000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -514,17 +586,428 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPublicGoogleReview(gr) {
+      return gr is map
+        && gr.keys().hasAll([
+          'connected',
+          'businessName',
+          'formattedAddress',
+          'reviewUrl',
+          'headline',
+          'subheadline',
+          'posterMediaUrl',
+          'posterMediaAssetId',
+          'linkedPromotionId',
+          'updatedAt'
+        ])
+        && gr.keys().hasOnly([
+          'connected',
+          'businessName',
+          'formattedAddress',
+          'reviewUrl',
+          'headline',
+          'subheadline',
+          'posterMediaUrl',
+          'posterMediaAssetId',
+          'linkedPromotionId',
+          'updatedAt'
+        ])
+        && gr.connected is bool
+        && gr.businessName is string && gr.businessName.size() <= 140
+        && gr.formattedAddress is string && gr.formattedAddress.size() <= 240
+        && gr.reviewUrl is string && gr.reviewUrl.size() <= 500
+        && gr.headline is string && gr.headline.size() <= 120
+        && gr.subheadline is string && gr.subheadline.size() <= 200
+        && gr.posterMediaUrl is string && gr.posterMediaUrl.size() <= 1000
+        && gr.posterMediaAssetId is string && gr.posterMediaAssetId.size() <= 128
+        && gr.linkedPromotionId is string && gr.linkedPromotionId.size() <= 128
+        && gr.updatedAt is string && gr.updatedAt.size() <= 60;
+    }
+
+    function isValidKioskLinkRecord(data) {
+      return data.keys().hasAll([
+          'kioskToken',
+          'clientId',
+          'displayKey',
+          'deviceId',
+          'deviceName',
+          'locationZone',
+          'orientation',
+          'status',
+          'createdByUid',
+          'clientContactEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'kioskToken',
+          'clientId',
+          'displayKey',
+          'deviceId',
+          'deviceName',
+          'locationZone',
+          'orientation',
+          'status',
+          'createdByUid',
+          'clientContactEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.kioskToken) && data.kioskToken.size() >= 16
+        && isValidId(data.clientId)
+        && isValidId(data.displayKey) && data.displayKey.size() >= 16
+        && isValidId(data.deviceId)
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100
+        && data.locationZone is string && data.locationZone.size() <= 80
+        && data.orientation in ['portrait-9-16', 'landscape-10']
+        && data.status in ['active', 'paused']
+        && isValidId(data.createdByUid)
+        && data.clientContactEmail is string && data.clientContactEmail.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKioskDisplayRecord(data) {
+      return data.keys().hasAll([
+          'displayKey',
+          'clientId',
+          'createdByUid',
+          'venueName',
+          'venueTagline',
+          'accentTheme',
+          'adProgramOptedIn',
+          'creditPerUnitMonthly',
+          'rotationRatioLabel',
+          'adActiveSince',
+          'lastPublishedAt',
+          'promotions',
+          'categories',
+          'menuItems',
+          'specials',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'displayKey',
+          'clientId',
+          'createdByUid',
+          'venueName',
+          'venueTagline',
+          'accentTheme',
+          'adProgramOptedIn',
+          'creditPerUnitMonthly',
+          'rotationRatioLabel',
+          'adActiveSince',
+          'lastPublishedAt',
+          'promotions',
+          'categories',
+          'menuItems',
+          'specials',
+          'googleReview',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.displayKey) && data.displayKey.size() >= 16
+        && isValidId(data.clientId)
+        && isValidId(data.createdByUid)
+        && data.venueName is string && data.venueName.size() >= 1 && data.venueName.size() <= 120
+        && data.venueTagline is string && data.venueTagline.size() <= 160
+        && data.accentTheme in ['amber', 'emerald', 'crimson', 'slate']
+        && data.adProgramOptedIn is bool
+        && (data.creditPerUnitMonthly is int || data.creditPerUnitMonthly is float)
+        && data.creditPerUnitMonthly >= 0 && data.creditPerUnitMonthly <= 1000
+        && data.rotationRatioLabel is string && data.rotationRatioLabel.size() <= 120
+        && data.adActiveSince is string && data.adActiveSince.size() <= 60
+        && data.lastPublishedAt is string && data.lastPublishedAt.size() <= 60
+        && data.promotions is list && data.promotions.size() <= 100
+        && (data.promotions.size() == 0 || data.promotions[0] is map)
+        && data.categories is list && data.categories.size() <= 100
+        && (data.categories.size() == 0 || data.categories[0] is map)
+        && data.menuItems is list && data.menuItems.size() <= 400
+        && (data.menuItems.size() == 0 || data.menuItems[0] is map)
+        && data.specials is list && data.specials.size() <= 100
+        && (data.specials.size() == 0 || data.specials[0] is map)
+        && (!('googleReview' in data) || isValidPublicGoogleReview(data.googleReview))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKioskNetworkAdsSnapshot(data) {
+      return data.keys().hasAll(['id', 'ads', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ads', 'updatedByUid', 'updatedAt'])
+        && data.id == 'active'
+        && data.ads is list && data.ads.size() <= 100
+        && (data.ads.size() == 0 || data.ads[0] is map)
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKioskGamesSnapshot(data) {
+      return data.keys().hasAll(['id', 'games', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'games', 'updatedByUid', 'updatedAt'])
+        && data.id == 'active'
+        && data.games is list && data.games.size() <= 50
+        && (data.games.size() == 0 || data.games[0] is map)
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTriviaQuestionRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'categoryId',
+          'question',
+          'answerA',
+          'answerB',
+          'answerC',
+          'answerD',
+          'correctAnswer',
+          'difficulty',
+          'sortOrder',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'categoryId',
+          'question',
+          'answerA',
+          'answerB',
+          'answerC',
+          'answerD',
+          'correctAnswer',
+          'difficulty',
+          'sortOrder',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.categoryId in [
+          'general-knowledge',
+          'movies-entertainment',
+          'sports-recreation',
+          'music-pop-culture',
+          'food-drink'
+        ]
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 400
+        && data.answerA is string && data.answerA.size() >= 1 && data.answerA.size() <= 200
+        && data.answerB is string && data.answerB.size() >= 1 && data.answerB.size() <= 200
+        && data.answerC is string && data.answerC.size() >= 1 && data.answerC.size() <= 200
+        && data.answerD is string && data.answerD.size() >= 1 && data.answerD.size() <= 200
+        && data.correctAnswer in ['A', 'B', 'C', 'D']
+        && data.difficulty in ['easy', 'medium', 'hard']
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKioskTriviaQuestionsSnapshot(data) {
+      return data.keys().hasAll(['id', 'questions', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'questions', 'updatedByUid', 'updatedAt'])
+        && data.id == 'active'
+        && data.questions is list && data.questions.size() <= 500
+        && (data.questions.size() == 0 || data.questions[0] is map)
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaBlobRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'createdByUid',
+          'mimeType',
+          'mediaKind',
+          'dataUrl',
+          'chunkCount',
+          'byteSize',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'createdByUid',
+          'mimeType',
+          'mediaKind',
+          'dataUrl',
+          'chunkCount',
+          'byteSize',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id) && data.id.size() >= 16
+        && isValidId(data.createdByUid)
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100
+        && data.mediaKind in ['image', 'video']
+        && data.dataUrl is string && data.dataUrl.size() <= 900000
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 40
+        && data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 20000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaBlobChunkRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'mediaId',
+          'createdByUid',
+          'index',
+          'data',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'mediaId',
+          'createdByUid',
+          'index',
+          'data',
+          'createdAt'
+        ])
+        && isValidId(data.id) && data.id.size() <= 32 && data.id.matches('^[0-9]+$')
+        && isValidId(data.mediaId) && data.mediaId.size() >= 16
+        && isValidId(data.createdByUid)
+        && data.index is int && data.index >= 0 && data.index < 40
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 700000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTriviaNightChallengeRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'clientId',
+          'createdByUid',
+          'clientContactEmail',
+          'title',
+          'categoryId',
+          'difficulty',
+          'answerTimeSec',
+          'questionCount',
+          'breakAfterQuestions',
+          'breakDurationSec',
+          'startTimeIso',
+          'status',
+          'questionIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'clientId',
+          'createdByUid',
+          'clientContactEmail',
+          'title',
+          'categoryId',
+          'difficulty',
+          'answerTimeSec',
+          'questionCount',
+          'breakAfterQuestions',
+          'breakDurationSec',
+          'startTimeIso',
+          'status',
+          'questionIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.clientId)
+        && isValidId(data.createdByUid)
+        && data.clientContactEmail is string && data.clientContactEmail.size() <= 200
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.categoryId in [
+          'all',
+          'general-knowledge',
+          'movies-entertainment',
+          'sports-recreation',
+          'music-pop-culture',
+          'food-drink'
+        ]
+        && data.difficulty in ['all', 'easy', 'medium', 'hard']
+        && data.answerTimeSec is int && data.answerTimeSec >= 5 && data.answerTimeSec <= 120
+        && data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 100
+        && data.breakAfterQuestions is int && data.breakAfterQuestions >= 0 && data.breakAfterQuestions <= 100
+        && data.breakDurationSec is int && data.breakDurationSec >= 0 && data.breakDurationSec <= 1800
+        && data.startTimeIso is string && data.startTimeIso.size() >= 1 && data.startTimeIso.size() <= 60
+        && data.status in ['scheduled', 'live', 'completed']
+        && data.questionIds is list && data.questionIds.size() <= 100
+        && (data.questionIds.size() == 0 || data.questionIds[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTriviaNightTeamRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'challengeId',
+          'challengeTitle',
+          'clientId',
+          'createdByUid',
+          'clientContactEmail',
+          'teamName',
+          'playerCount',
+          'players',
+          'deviceId',
+          'deviceName',
+          'score',
+          'correctCount',
+          'answeredCount',
+          'joinedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'challengeId',
+          'challengeTitle',
+          'clientId',
+          'createdByUid',
+          'clientContactEmail',
+          'teamName',
+          'playerCount',
+          'players',
+          'deviceId',
+          'deviceName',
+          'score',
+          'correctCount',
+          'answeredCount',
+          'joinedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.challengeId)
+        && data.challengeTitle is string && data.challengeTitle.size() >= 1 && data.challengeTitle.size() <= 140
+        && isValidId(data.clientId)
+        && isValidId(data.createdByUid)
+        && data.clientContactEmail is string && data.clientContactEmail.size() <= 200
+        && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 80
+        && data.playerCount is int && data.playerCount >= 1 && data.playerCount <= 20
+        && data.players is list && data.players.size() == data.playerCount
+        && data.players[0] is map
+        && data.players[0].gender in ['male', 'female', 'x']
+        && data.players[0].ageRange in ['18-24', '25-30', '31-35', '36-40', '41-45', '46-50', '50+']
+        && data.deviceId is string && data.deviceId.size() <= 128
+        && data.deviceName is string && data.deviceName.size() <= 100
+        && data.score is int && data.score >= 0 && data.score <= 1000000
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 100
+        && data.answeredCount is int && data.answeredCount >= 0 && data.answeredCount <= 100
+        && data.joinedAt is string && data.joinedAt.size() >= 1 && data.joinedAt.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isBootstrapAdmin();
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && ((isOwner(userId) && incoming().role == 'client') || isAdmin());
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
@@ -569,13 +1052,13 @@ service cloud.firestore {
 
     match /clientAccounts/{clientId} {
       allow get: if isValidId(clientId) && (isAdmin() || isClientDocOwner(existing()));
-      allow list: if isVerified() && (
+      allow list: if isSignedIn() && (
         resource.data.createdByUid == request.auth.uid ||
         ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid) ||
-        (resource.data.contactEmail != '' && resource.data.contactEmail == request.auth.token.email) ||
+        (request.auth.token.email != null && resource.data.contactEmail != '' && resource.data.contactEmail == request.auth.token.email) ||
         isBootstrapAdmin()
       );
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(clientId)
         && isValidClientAccount(incoming())
         && incoming().id == clientId
@@ -586,7 +1069,7 @@ service cloud.firestore {
           isAdmin() ||
           (('ownerUid' in incoming() && incoming().ownerUid == request.auth.uid) && incoming().status == 'active')
         );
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(clientId)
         && isValidClientAccount(incoming())
         && incoming().id == existing().id
@@ -611,6 +1094,8 @@ service cloud.firestore {
             'rotationRatioLabel',
             'adActiveSince',
             'lastPublishedAt',
+            'googleReview',
+            'publicDisplayKey',
             'updatedAt'
           ])) ||
           (isClientDocOwner(existing()) && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -622,6 +1107,8 @@ service cloud.firestore {
             'totalMonthlyBill',
             'adProgramOptedIn',
             'lastPublishedAt',
+            'googleReview',
+            'publicDisplayKey',
             'updatedAt'
           ]) && incoming().monthlySubscriptionFee == existing().monthlySubscriptionFee
             && incoming().creditPerUnitMonthly == existing().creditPerUnitMonthly)
@@ -630,12 +1117,12 @@ service cloud.firestore {
 
       match /promotions/{promoId} {
         allow get: if isValidId(clientId) && isValidId(promoId) && canAccessClient(clientId);
-        allow list: if isVerified() && (
+        allow list: if isSignedIn() && (
           resource.data.createdByUid == request.auth.uid ||
-          (resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
+          (request.auth.token.email != null && resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
           isBootstrapAdmin()
         );
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(clientId)
           && isValidId(promoId)
           && isValidPromotionRecord(incoming())
@@ -645,7 +1132,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (incoming().createdByUid == request.auth.uid || isAdmin())
           && canAccessClient(clientId);
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(clientId)
           && isValidId(promoId)
           && isValidPromotionRecord(incoming())
@@ -679,12 +1166,12 @@ service cloud.firestore {
 
       match /menuCategories/{categoryId} {
         allow get: if isValidId(clientId) && isValidId(categoryId) && canAccessClient(clientId);
-        allow list: if isVerified() && (
+        allow list: if isSignedIn() && (
           resource.data.createdByUid == request.auth.uid ||
-          (resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
+          (request.auth.token.email != null && resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
           isBootstrapAdmin()
         );
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(clientId)
           && isValidId(categoryId)
           && isValidMenuCategoryRecord(incoming())
@@ -694,7 +1181,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (incoming().createdByUid == request.auth.uid || isAdmin())
           && canAccessClient(clientId);
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(clientId)
           && isValidId(categoryId)
           && isValidMenuCategoryRecord(incoming())
@@ -715,12 +1202,12 @@ service cloud.firestore {
 
       match /menuItems/{itemId} {
         allow get: if isValidId(clientId) && isValidId(itemId) && canAccessClient(clientId);
-        allow list: if isVerified() && (
+        allow list: if isSignedIn() && (
           resource.data.createdByUid == request.auth.uid ||
-          (resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
+          (request.auth.token.email != null && resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
           isBootstrapAdmin()
         );
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(clientId)
           && isValidId(itemId)
           && isValidMenuItemRecord(incoming())
@@ -730,7 +1217,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (incoming().createdByUid == request.auth.uid || isAdmin())
           && canAccessClient(clientId);
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(clientId)
           && isValidId(itemId)
           && isValidMenuItemRecord(incoming())
@@ -749,6 +1236,7 @@ service cloud.firestore {
             'description',
             'dietaryNotes',
             'price',
+            'options',
             'mediaUrl',
             'mediaAssetId',
             'available',
@@ -762,12 +1250,12 @@ service cloud.firestore {
 
       match /specials/{specialId} {
         allow get: if isValidId(clientId) && isValidId(specialId) && canAccessClient(clientId);
-        allow list: if isVerified() && (
+        allow list: if isSignedIn() && (
           resource.data.createdByUid == request.auth.uid ||
-          (resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
+          (request.auth.token.email != null && resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
           isBootstrapAdmin()
         );
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(clientId)
           && isValidId(specialId)
           && isValidDailySpecialRecord(incoming())
@@ -777,7 +1265,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (incoming().createdByUid == request.auth.uid || isAdmin())
           && canAccessClient(clientId);
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(clientId)
           && isValidId(specialId)
           && isValidDailySpecialRecord(incoming())
@@ -798,6 +1286,7 @@ service cloud.firestore {
             'mediaAssetId',
             'active',
             'sortOrder',
+            'returnTimerSec',
             'updatedAt'
           ])
           && canAccessClient(clientId);
@@ -806,12 +1295,12 @@ service cloud.firestore {
 
       match /mediaAssets/{assetId} {
         allow get: if isValidId(clientId) && isValidId(assetId) && canAccessClient(clientId);
-        allow list: if isVerified() && (
+        allow list: if isSignedIn() && (
           resource.data.createdByUid == request.auth.uid ||
-          (resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
+          (request.auth.token.email != null && resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
           isBootstrapAdmin()
         );
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(clientId)
           && isValidId(assetId)
           && isValidMediaAssetRecord(incoming())
@@ -821,7 +1310,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (incoming().createdByUid == request.auth.uid || isAdmin())
           && canAccessClient(clientId);
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(clientId)
           && isValidId(assetId)
           && isValidMediaAssetRecord(incoming())
@@ -845,12 +1334,12 @@ service cloud.firestore {
 
       match /devices/{deviceId} {
         allow get: if isValidId(clientId) && isValidId(deviceId) && canAccessClient(clientId);
-        allow list: if isVerified() && (
+        allow list: if isSignedIn() && (
           resource.data.createdByUid == request.auth.uid ||
-          (resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
+          (request.auth.token.email != null && resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
           isBootstrapAdmin()
         );
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(clientId)
           && isValidId(deviceId)
           && isValidDeviceScreenRecord(incoming())
@@ -860,7 +1349,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (incoming().createdByUid == request.auth.uid || isAdmin())
           && canAccessClient(clientId);
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(clientId)
           && isValidId(deviceId)
           && isValidDeviceScreenRecord(incoming())
@@ -876,19 +1365,110 @@ service cloud.firestore {
             'orientation',
             'pairingCode',
             'status',
+            'kioskToken',
+            'pairedAt',
             'sortOrder',
             'updatedAt'
           ])
           && canAccessClient(clientId);
         allow delete: if isValidId(clientId) && isValidId(deviceId) && canAccessClient(clientId);
       }
+
+      match /triviaNightChallenges/{challengeId} {
+        allow get: if isValidId(clientId) && isValidId(challengeId) && canAccessClient(clientId);
+        allow list: if isSignedIn() && (
+          resource.data.createdByUid == request.auth.uid ||
+          (request.auth.token.email != null && resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
+          isBootstrapAdmin()
+        );
+        allow create: if isSignedIn()
+          && isValidId(clientId)
+          && isValidId(challengeId)
+          && isValidTriviaNightChallengeRecord(incoming())
+          && incoming().id == challengeId
+          && incoming().clientId == clientId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (incoming().createdByUid == request.auth.uid || isAdmin())
+          && canAccessClient(clientId);
+        allow update: if isSignedIn()
+          && isValidId(clientId)
+          && isValidId(challengeId)
+          && isValidTriviaNightChallengeRecord(incoming())
+          && incoming().id == existing().id
+          && incoming().clientId == existing().clientId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientContactEmail',
+            'title',
+            'categoryId',
+            'difficulty',
+            'answerTimeSec',
+            'questionCount',
+            'breakAfterQuestions',
+            'breakDurationSec',
+            'startTimeIso',
+            'status',
+            'questionIds',
+            'updatedAt'
+          ])
+          && canAccessClient(clientId);
+        allow delete: if isValidId(clientId) && isValidId(challengeId) && canAccessClient(clientId);
+      }
+
+      match /triviaNightTeams/{teamId} {
+        allow get: if isValidId(clientId) && isValidId(teamId) && canAccessClient(clientId);
+        allow list: if isSignedIn() && (
+          resource.data.createdByUid == request.auth.uid ||
+          (request.auth.token.email != null && resource.data.clientContactEmail != '' && resource.data.clientContactEmail == request.auth.token.email) ||
+          isBootstrapAdmin()
+        );
+        allow create: if isSignedIn()
+          && isValidId(clientId)
+          && isValidId(teamId)
+          && isValidTriviaNightTeamRecord(incoming())
+          && incoming().id == teamId
+          && incoming().clientId == clientId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (incoming().createdByUid == request.auth.uid || isAdmin())
+          && canAccessClient(clientId);
+        allow update: if isSignedIn()
+          && isValidId(clientId)
+          && isValidId(teamId)
+          && isValidTriviaNightTeamRecord(incoming())
+          && incoming().id == existing().id
+          && incoming().clientId == existing().clientId
+          && incoming().challengeId == existing().challengeId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientContactEmail',
+            'challengeTitle',
+            'teamName',
+            'playerCount',
+            'players',
+            'deviceId',
+            'deviceName',
+            'score',
+            'correctCount',
+            'answeredCount',
+            'joinedAt',
+            'updatedAt'
+          ])
+          && canAccessClient(clientId);
+        allow delete: if isValidId(clientId) && isValidId(teamId) && canAccessClient(clientId);
+      }
     }
 
     match /networkAds/{adId} {
-      allow get: if isValidId(adId) && (isAdmin() || (isVerified() && existing().active == true));
+      allow get: if isValidId(adId) && (isAdmin() || (isSignedIn() && existing().active == true));
       allow list: if isBootstrapAdmin()
-        || (isVerified() && resource.data.createdByUid == request.auth.uid)
-        || (isVerified() && resource.data.active == true);
+        || (isSignedIn() && resource.data.createdByUid == request.auth.uid)
+        || (isSignedIn() && resource.data.active == true);
       allow create: if isVerified()
         && isAdmin()
         && isValidId(adId)
@@ -919,6 +1499,224 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isVerified() && isAdmin() && isValidId(adId);
+    }
+
+    match /kioskLinks/{kioskToken} {
+      allow get: if isValidId(kioskToken) && kioskToken.size() >= 16;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(kioskToken) && kioskToken.size() >= 16
+        && isValidKioskLinkRecord(incoming())
+        && incoming().kioskToken == kioskToken
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().createdByUid == request.auth.uid || isAdmin())
+        && canAccessClient(incoming().clientId);
+      allow update: if isSignedIn()
+        && isValidId(kioskToken) && kioskToken.size() >= 16
+        && isValidKioskLinkRecord(incoming())
+        && incoming().kioskToken == existing().kioskToken
+        && incoming().clientId == existing().clientId
+        && incoming().displayKey == existing().displayKey
+        && incoming().deviceId == existing().deviceId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'deviceName',
+          'locationZone',
+          'orientation',
+          'status',
+          'clientContactEmail',
+          'updatedAt'
+        ])
+        && canAccessClient(existing().clientId);
+      allow delete: if isSignedIn() && isValidId(kioskToken) && canAccessClient(existing().clientId);
+    }
+
+    match /kioskDisplays/{displayKey} {
+      allow get: if isValidId(displayKey) && displayKey.size() >= 16;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(displayKey) && displayKey.size() >= 16
+        && isValidKioskDisplayRecord(incoming())
+        && incoming().displayKey == displayKey
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().createdByUid == request.auth.uid || isAdmin())
+        && canAccessClient(incoming().clientId);
+      allow update: if isSignedIn()
+        && isValidId(displayKey) && displayKey.size() >= 16
+        && isValidKioskDisplayRecord(incoming())
+        && incoming().displayKey == existing().displayKey
+        && incoming().clientId == existing().clientId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'venueName',
+          'venueTagline',
+          'accentTheme',
+          'adProgramOptedIn',
+          'creditPerUnitMonthly',
+          'rotationRatioLabel',
+          'adActiveSince',
+          'lastPublishedAt',
+          'promotions',
+          'categories',
+          'menuItems',
+          'specials',
+          'googleReview',
+          'updatedAt'
+        ])
+        && canAccessClient(existing().clientId);
+      allow delete: if isSignedIn() && isValidId(displayKey) && canAccessClient(existing().clientId);
+    }
+
+    match /kioskNetworkAds/{feedId} {
+      allow get: if feedId == 'active';
+      allow list: if false;
+      allow create: if isVerified()
+        && isAdmin()
+        && feedId == 'active'
+        && isValidKioskNetworkAdsSnapshot(incoming())
+        && incoming().id == 'active'
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isAdmin()
+        && feedId == 'active'
+        && isValidKioskNetworkAdsSnapshot(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ads',
+          'updatedByUid',
+          'updatedAt'
+        ]);
+      allow delete: if isVerified() && isAdmin() && feedId == 'active';
+    }
+
+    match /kioskGames/{feedId} {
+      allow get: if feedId == 'active';
+      allow list: if false;
+      allow create: if isVerified()
+        && isAdmin()
+        && feedId == 'active'
+        && isValidKioskGamesSnapshot(incoming())
+        && incoming().id == 'active'
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isAdmin()
+        && feedId == 'active'
+        && isValidKioskGamesSnapshot(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'games',
+          'updatedByUid',
+          'updatedAt'
+        ]);
+      allow delete: if isVerified() && isAdmin() && feedId == 'active';
+    }
+
+    match /triviaQuestions/{questionId} {
+      allow get: if isValidId(questionId) && isAdmin();
+      allow list: if isBootstrapAdmin()
+        || (isSignedIn() && resource.data.createdByUid == request.auth.uid);
+      allow create: if isVerified()
+        && isAdmin()
+        && isValidId(questionId)
+        && isValidTriviaQuestionRecord(incoming())
+        && incoming().id == questionId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isAdmin()
+        && isValidId(questionId)
+        && isValidTriviaQuestionRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'categoryId',
+          'question',
+          'answerA',
+          'answerB',
+          'answerC',
+          'answerD',
+          'correctAnswer',
+          'difficulty',
+          'sortOrder',
+          'updatedAt'
+        ]);
+      allow delete: if isVerified() && isAdmin() && isValidId(questionId);
+    }
+
+    match /kioskTriviaQuestions/{feedId} {
+      allow get: if feedId == 'active';
+      allow list: if false;
+      allow create: if isVerified()
+        && isAdmin()
+        && feedId == 'active'
+        && isValidKioskTriviaQuestionsSnapshot(incoming())
+        && incoming().id == 'active'
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isAdmin()
+        && feedId == 'active'
+        && isValidKioskTriviaQuestionsSnapshot(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'questions',
+          'updatedByUid',
+          'updatedAt'
+        ]);
+      allow delete: if isVerified() && isAdmin() && feedId == 'active';
+    }
+
+    match /mediaBlobs/{mediaId} {
+      allow get: if isValidId(mediaId) && mediaId.size() >= 16;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(mediaId) && mediaId.size() >= 16
+        && isValidMediaBlobRecord(incoming())
+        && incoming().id == mediaId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidId(mediaId)
+        && (existing().createdByUid == request.auth.uid || isAdmin());
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(mediaId) && mediaId.size() >= 16 && isValidId(chunkId);
+        allow list: if false;
+        allow create: if isSignedIn()
+          && isValidId(mediaId) && mediaId.size() >= 16
+          && isValidId(chunkId)
+          && isValidMediaBlobChunkRecord(incoming())
+          && incoming().id == chunkId
+          && incoming().mediaId == mediaId
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/mediaBlobs/$(mediaId))
+          && get(/databases/$(database)/documents/mediaBlobs/$(mediaId)).data.createdByUid == request.auth.uid;
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && isValidId(mediaId)
+          && isValidId(chunkId)
+          && (existing().createdByUid == request.auth.uid || isAdmin());
+      }
     }
   }
 }

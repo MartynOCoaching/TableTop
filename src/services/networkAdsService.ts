@@ -10,10 +10,17 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { auth, db } from '../firebase';
 import { AdminNetworkAd, AdTargetScope, MediaKind } from '../types';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { getMediaBlob } from '../utils/storage';
+import {
+  attachCloudMediaKeyToUrl,
+  ensureCloudMediaExists,
+  extractCloudMediaKey,
+  isValidCloudMediaKey,
+  uploadBlobToFirestoreMedia,
+} from './cloudMediaService';
 import { sanitizeFirestoreId, slugifyClientId } from './clientTablesService';
 
 export function isStockNetworkAd(ad: Partial<AdminNetworkAd>): boolean {
@@ -51,35 +58,171 @@ function normalizeAdUrl(url: string): string {
   return trimmed.slice(0, 1000);
 }
 
+export function networkAdNeedsCloudMigration(ad: Partial<AdminNetworkAd>): boolean {
+  if (isStockNetworkAd(ad)) return false;
+  const trimmed = (ad.mediaUrl ?? '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return true;
+  if (trimmed.startsWith('/api/media/') && !trimmed.includes('mb=')) return true;
+  return false;
+}
+
 async function resolveServerMediaUrl(
   mediaUrl: string,
   mediaAssetId?: string
 ): Promise<string> {
-  if (mediaUrl && !mediaUrl.startsWith('blob:')) {
-    return normalizeAdUrl(mediaUrl);
+  const trimmed = (mediaUrl ?? '').trim();
+  const existingKey = extractCloudMediaKey(trimmed, mediaAssetId);
+
+  if (
+    trimmed &&
+    !trimmed.startsWith('blob:') &&
+    !trimmed.startsWith('data:') &&
+    !trimmed.startsWith('/api/media/') &&
+    !trimmed.startsWith('firestore-media://')
+  ) {
+    return normalizeAdUrl(trimmed);
   }
-  if (!mediaAssetId) {
-    throw new Error('Media asset could not be resolved for upload.');
+
+  if (existingKey) {
+    const existsInCloud = await ensureCloudMediaExists(existingKey);
+    if (existsInCloud) {
+      const normalized =
+        trimmed.startsWith('firestore-media://') || trimmed.includes('mb=')
+          ? trimmed
+          : trimmed.startsWith('/api/media/')
+            ? attachCloudMediaKeyToUrl(trimmed, existingKey)
+            : `firestore-media://${existingKey}`;
+      return normalizeAdUrl(normalized);
+    }
   }
-  const blob = await getMediaBlob(mediaAssetId);
+
+  let blob: Blob | null = mediaAssetId ? await getMediaBlob(mediaAssetId) : null;
+  if (!blob && trimmed.startsWith('/api/media/')) {
+    try {
+      const r = await fetch(trimmed, { cache: 'no-store' });
+      if (r.ok) {
+        const fetched = await r.blob();
+        if (fetched.size > 0) {
+          blob = fetched;
+        }
+      }
+    } catch {
+      // Ignore fetch failure
+    }
+  }
+  if (!blob && (trimmed.startsWith('blob:') || trimmed.startsWith('data:'))) {
+    try {
+      const r = await fetch(trimmed);
+      if (r.ok) {
+        const fetched = await r.blob();
+        if (fetched.size > 0) {
+          blob = fetched;
+        }
+      }
+    } catch {
+      // Ignore fetch failure
+    }
+  }
+
   if (!blob) {
+    if (
+      trimmed &&
+      !trimmed.startsWith('blob:') &&
+      !trimmed.startsWith('data:') &&
+      !trimmed.startsWith('firestore-media://')
+    ) {
+      return normalizeAdUrl(trimmed);
+    }
     throw new Error('Uploaded file could not be read from browser storage.');
   }
-  const res = await fetch('/api/media', {
-    method: 'POST',
-    headers: {
-      'Content-Type': blob.type || 'application/octet-stream',
-    },
-    body: blob,
-  });
-  if (!res.ok) {
-    throw new Error('Failed to upload sponsored ad media to server.');
+
+  const preferredKey =
+    existingKey && isValidCloudMediaKey(existingKey) ? existingKey : undefined;
+
+  const [serverUrl, cloudResult] = await Promise.all([
+    trimmed.startsWith('/api/media/')
+      ? Promise.resolve(trimmed.split('?')[0])
+      : (async () => {
+          try {
+            const res = await fetch('/api/media', {
+              method: 'POST',
+              headers: {
+                'Content-Type': blob!.type || 'application/octet-stream',
+              },
+              body: blob!,
+            });
+            if (!res.ok) return null;
+            const data = (await res.json()) as { url?: string };
+            return data.url ?? null;
+          } catch {
+            return null;
+          }
+        })(),
+    uploadBlobToFirestoreMedia(blob, preferredKey),
+  ]);
+
+  if (cloudResult) {
+    return normalizeAdUrl(attachCloudMediaKeyToUrl(serverUrl, cloudResult.mediaKey));
   }
-  const data = (await res.json()) as { url?: string };
-  if (!data.url) {
-    throw new Error('Server did not return a valid media URL.');
+  if (auth.currentUser) {
+    throw new Error(
+      'Unable to persist sponsored ad media to cloud storage. Please retry uploading.'
+    );
   }
-  return data.url;
+  if (serverUrl) {
+    return normalizeAdUrl(serverUrl);
+  }
+  throw new Error('Failed to upload sponsored ad media.');
+}
+
+export async function migrateNetworkAdCloudMedia(
+  ad: AdminNetworkAd
+): Promise<string | null> {
+  if (isStockNetworkAd(ad)) return null;
+  const trimmed = (ad.mediaUrl ?? '').trim();
+  const existingKey = extractCloudMediaKey(trimmed);
+
+  if (existingKey) {
+    const exists = await ensureCloudMediaExists(existingKey);
+    if (exists) {
+      if (!trimmed.includes('mb=') && !trimmed.startsWith('firestore-media://')) {
+        const nextUrl = attachCloudMediaKeyToUrl(trimmed, existingKey);
+        await updateDoc(doc(db, 'networkAds', ad.id), {
+          mediaUrl: nextUrl,
+          updatedAt: serverTimestamp(),
+        });
+        return nextUrl;
+      }
+      return null;
+    }
+  }
+
+  if (!trimmed.startsWith('/api/media/') && !trimmed.startsWith('data:')) {
+    return null;
+  }
+
+  try {
+    const res = await fetch(trimmed, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size <= 0) return null;
+    const preferredKey =
+      existingKey && isValidCloudMediaKey(existingKey) ? existingKey : undefined;
+    const cloudResult = await uploadBlobToFirestoreMedia(blob, preferredKey);
+    if (!cloudResult) return null;
+    const nextUrl = attachCloudMediaKeyToUrl(
+      trimmed.startsWith('/api/media/') ? trimmed.split('?')[0] : null,
+      cloudResult.mediaKey
+    );
+    await updateDoc(doc(db, 'networkAds', ad.id), {
+      mediaUrl: nextUrl,
+      updatedAt: serverTimestamp(),
+    });
+    return nextUrl;
+  } catch {
+    return null;
+  }
 }
 
 export function sanitizeNetworkAdPayload(

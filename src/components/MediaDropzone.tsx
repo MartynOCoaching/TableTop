@@ -102,7 +102,7 @@ export const MediaDropzone: React.FC<MediaDropzoneProps> = ({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       <div
         role="button"
         tabIndex={0}
@@ -117,12 +117,12 @@ export const MediaDropzone: React.FC<MediaDropzoneProps> = ({
         onDragEnter={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`group relative flex flex-col items-center justify-center rounded-xl border border-dashed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2 ${
+        className={`group relative flex flex-col items-center justify-center rounded-[24px] border border-dashed transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a8b5] focus-visible:ring-offset-2 ${
           compact ? 'px-4 py-4' : 'px-6 py-7'
         } ${
           isDragging
-            ? 'border-amber-600 bg-amber-50/70'
-            : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50/60'
+            ? 'border-[#00a8b5] bg-[#ecfeff]/70 shadow-[0_6px_24px_rgba(0,168,181,0.12)]'
+            : 'border-slate-300/90 bg-white shadow-[0_6px_24px_rgba(15,23,42,0.05)] hover:border-[#00a8b5]/60 hover:bg-slate-50/50'
         }`}
       >
         <input
@@ -134,36 +134,38 @@ export const MediaDropzone: React.FC<MediaDropzoneProps> = ({
           onChange={(e) => void processFiles(e.target.files)}
         />
 
-        <div className="flex items-center gap-3 text-slate-700">
+        <div className="flex items-center gap-3.5 text-slate-700">
           <div
-            className={`flex items-center justify-center rounded-lg border transition-colors ${
-              compact ? 'w-9 h-9' : 'w-11 h-11'
+            className={`flex items-center justify-center rounded-2xl border transition-colors shrink-0 ${
+              compact ? 'w-10 h-10' : 'w-12 h-12'
             } ${
               isDragging
-                ? 'border-amber-300 bg-amber-100 text-amber-800'
-                : 'border-slate-200 bg-slate-50 text-slate-600 group-hover:bg-slate-100'
+                ? 'border-[#00a8b5]/40 bg-[#00a8b5] text-white shadow-[0_4px_12px_rgba(0,168,181,0.28)]'
+                : 'border-[#00a8b5]/25 bg-[#ecfeff] text-[#008b96] group-hover:bg-[#00a8b5] group-hover:text-white group-hover:border-[#00a8b5]'
             }`}
           >
             <Upload className={compact ? 'w-4 h-4' : 'w-5 h-5'} aria-hidden="true" />
           </div>
           <div className="text-left">
-            <p className="text-sm font-medium text-slate-900">
+            <p className="text-sm font-display font-semibold text-slate-900">
               {isProcessing
                 ? 'Processing media...'
                 : title ?? (acceptVideo ? 'Browse Files' : 'Drag and drop your images')}
             </p>
-            <p className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+            <p className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
               <span>{subtitle ?? (acceptVideo ? 'JPG, PNG, WebP, MP4, WebM' : 'JPG, PNG, WebP')}</span>
               <span aria-hidden="true">·</span>
-              <span className="text-amber-700 font-medium group-hover:underline">Browse files</span>
+              <span className="text-[#008b96] font-semibold group-hover:underline">
+                Browse files
+              </span>
             </p>
           </div>
         </div>
 
         {!compact && (
-          <div className="mt-3 flex items-center gap-4 text-xs text-slate-400">
-            <span className="inline-flex items-center gap-1">
-              <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+          <div className="mt-3.5 flex items-center gap-4 text-xs text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <ImageIcon className="w-3.5 h-3.5 text-[#008b96]" aria-hidden="true" />
               9:16 Full Screen · 1:1 / 16:9 Auto-Fit
             </span>
           </div>
@@ -173,7 +175,7 @@ export const MediaDropzone: React.FC<MediaDropzoneProps> = ({
       {errorMsg && (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+          className="flex items-center gap-2 rounded-2xl border border-red-200 bg-red-50/90 px-4 py-3 text-xs font-medium text-red-700"
         >
           <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{errorMsg}</span>

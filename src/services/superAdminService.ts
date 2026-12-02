@@ -112,7 +112,7 @@ export async function createClientAccount(
   if (!businessName) {
     throw new Error('Business Name is required.');
   }
-  const contactEmail = input.contactEmail.trim().slice(0, 200);
+  const contactEmail = input.contactEmail.trim().toLowerCase().slice(0, 200);
   const billing = computeClientBilling(input);
 
   const path = `clientAccounts/${clientId}`;
@@ -146,7 +146,7 @@ export async function updateClientAccount(
   if (!businessName) {
     throw new Error('Business Name is required.');
   }
-  const contactEmail = input.contactEmail.trim().slice(0, 200);
+  const contactEmail = input.contactEmail.trim().toLowerCase().slice(0, 200);
   const billing = computeClientBilling(input);
 
   const path = `clientAccounts/${clientId}`;

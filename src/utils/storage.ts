@@ -1,5 +1,13 @@
 import { PortalState } from '../types';
 import { SEED_PORTAL_STATE, stripLegacyMockPortalState } from '../data/seedData';
+import {
+  attachCloudMediaKeyToUrl,
+  extractCloudMediaKey,
+  generateCloudMediaKey,
+  isValidCloudMediaKey,
+  resolveCloudMediaObjectUrl,
+  uploadBlobToFirestoreMedia,
+} from '../services/cloudMediaService';
 import { buildDefaultDevices } from './devices';
 
 const STORAGE_KEY = 'tabletop_studio_portal_v1';
@@ -25,20 +33,63 @@ function openMediaDB(): Promise<IDBDatabase> {
 }
 
 export async function saveMediaFile(file: File): Promise<{ assetId: string; objectUrl: string }> {
-  const assetId = `asset_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const objectUrl = URL.createObjectURL(file);
+  const assetId = generateCloudMediaKey();
+  let objectUrl = URL.createObjectURL(file);
 
-  try {
-    const db = await openMediaDB();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      store.put(file, assetId);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Fallback gracefully to in-memory object URL if IndexedDB is blocked
+  const dbPromise = (async () => {
+    try {
+      const db = await openMediaDB();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put(file, assetId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      // Fallback gracefully if IndexedDB is blocked
+    }
+  })();
+
+  const uploadPromise = (async (): Promise<string | null> => {
+    try {
+      const res = await fetch('/api/media', {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+        },
+        body: file,
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { url?: string };
+      return data.url ?? null;
+    } catch {
+      return null;
+    }
+  })();
+
+  const cloudPromise = uploadBlobToFirestoreMedia(file, assetId);
+
+  const [, serverUrl, cloudResult] = await Promise.all([
+    dbPromise,
+    uploadPromise,
+    cloudPromise,
+  ]);
+
+  if (cloudResult) {
+    try {
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      // Ignore revoke error
+    }
+    objectUrl = attachCloudMediaKeyToUrl(serverUrl, cloudResult.mediaKey);
+  } else if (serverUrl) {
+    try {
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      // Ignore revoke error
+    }
+    objectUrl = serverUrl;
   }
 
   return { assetId, objectUrl };
@@ -64,6 +115,11 @@ export async function loadMediaObjectUrl(assetId: string): Promise<string | null
   const blob = await getMediaBlob(assetId);
   if (blob) {
     return URL.createObjectURL(blob);
+  }
+  const cloudKey =
+    extractCloudMediaKey(null, assetId) ?? (isValidCloudMediaKey(assetId) ? assetId : null);
+  if (cloudKey) {
+    return resolveCloudMediaObjectUrl(cloudKey);
   }
   return null;
 }
@@ -133,50 +189,124 @@ export async function deleteMediaBlob(assetId: string): Promise<void> {
   }
 }
 
+async function hydrateMediaReference(
+  mediaUrl: string | undefined,
+  mediaAssetId: string | undefined
+): Promise<{ mediaUrl: string | undefined; mediaAssetId: string | undefined }> {
+  const trimmedUrl = (mediaUrl ?? '').trim();
+  const cloudKey = extractCloudMediaKey(trimmedUrl, mediaAssetId);
+  const nextAssetId = mediaAssetId || cloudKey || undefined;
+
+  if (trimmedUrl.startsWith('/api/media/') && !trimmedUrl.includes('mb=') && cloudKey) {
+    return {
+      mediaUrl: attachCloudMediaKeyToUrl(trimmedUrl, cloudKey),
+      mediaAssetId: nextAssetId,
+    };
+  }
+
+  if (trimmedUrl && !trimmedUrl.startsWith('blob:')) {
+    return {
+      mediaUrl: trimmedUrl,
+      mediaAssetId: nextAssetId,
+    };
+  }
+
+  const lookupKey = cloudKey || mediaAssetId;
+  if (!lookupKey) {
+    return { mediaUrl, mediaAssetId: nextAssetId };
+  }
+
+  const restoredUrl = await loadMediaObjectUrl(lookupKey);
+  if (cloudKey && restoredUrl) {
+    return {
+      mediaUrl: `firestore-media://${cloudKey}`,
+      mediaAssetId: nextAssetId,
+    };
+  }
+
+  return {
+    mediaUrl: restoredUrl ?? (cloudKey ? `firestore-media://${cloudKey}` : mediaUrl),
+    mediaAssetId: nextAssetId,
+  };
+}
+
 export async function hydratePortalMedia(state: PortalState): Promise<PortalState> {
   const nextPromotions = await Promise.all(
     state.promotions.map(async (promo) => {
-      if (!promo.mediaAssetId) return promo;
-      const restoredUrl = await loadMediaObjectUrl(promo.mediaAssetId);
-      return restoredUrl ? { ...promo, mediaUrl: restoredUrl } : promo;
+      if (!promo.mediaAssetId && !promo.mediaUrl) return promo;
+      const hydrated = await hydrateMediaReference(promo.mediaUrl, promo.mediaAssetId);
+      return {
+        ...promo,
+        ...(hydrated.mediaUrl !== undefined ? { mediaUrl: hydrated.mediaUrl } : {}),
+        ...(hydrated.mediaAssetId ? { mediaAssetId: hydrated.mediaAssetId } : {}),
+      };
     })
   );
 
   const nextMenuItems = await Promise.all(
     state.menuItems.map(async (item) => {
-      if (!item.mediaAssetId) return item;
-      const restoredUrl = await loadMediaObjectUrl(item.mediaAssetId);
-      return restoredUrl ? { ...item, mediaUrl: restoredUrl } : item;
+      if (!item.mediaAssetId && !item.mediaUrl) return item;
+      const hydrated = await hydrateMediaReference(item.mediaUrl, item.mediaAssetId);
+      return {
+        ...item,
+        ...(hydrated.mediaUrl !== undefined ? { mediaUrl: hydrated.mediaUrl } : {}),
+        ...(hydrated.mediaAssetId ? { mediaAssetId: hydrated.mediaAssetId } : {}),
+      };
     })
   );
 
   const nextSpecials = await Promise.all(
     state.specials.map(async (special) => {
-      if (!special.mediaAssetId) return special;
-      const restoredUrl = await loadMediaObjectUrl(special.mediaAssetId);
-      return restoredUrl ? { ...special, mediaUrl: restoredUrl } : special;
+      if (!special.mediaAssetId && !special.mediaUrl) return special;
+      const hydrated = await hydrateMediaReference(special.mediaUrl, special.mediaAssetId);
+      return {
+        ...special,
+        ...(hydrated.mediaUrl !== undefined ? { mediaUrl: hydrated.mediaUrl } : {}),
+        ...(hydrated.mediaAssetId ? { mediaAssetId: hydrated.mediaAssetId } : {}),
+      };
     })
   );
+
+  let nextGoogleReview = state.googleReview;
+  if (nextGoogleReview && (nextGoogleReview.posterMediaAssetId || nextGoogleReview.posterMediaUrl)) {
+    const hydratedPoster = await hydrateMediaReference(
+      nextGoogleReview.posterMediaUrl,
+      nextGoogleReview.posterMediaAssetId
+    );
+    nextGoogleReview = {
+      ...nextGoogleReview,
+      ...(hydratedPoster.mediaUrl !== undefined
+        ? { posterMediaUrl: hydratedPoster.mediaUrl }
+        : {}),
+      ...(hydratedPoster.mediaAssetId
+        ? { posterMediaAssetId: hydratedPoster.mediaAssetId }
+        : {}),
+    };
+  }
 
   return {
     ...state,
     promotions: nextPromotions,
     menuItems: nextMenuItems,
     specials: nextSpecials,
+    ...(nextGoogleReview ? { googleReview: nextGoogleReview } : {}),
   };
 }
 
-export function hasSavedPortalState(): boolean {
+const getScopedStorageKey = (scopeKey?: string | null): string =>
+  scopeKey ? `${STORAGE_KEY}:${scopeKey}` : STORAGE_KEY;
+
+export function hasSavedPortalState(scopeKey?: string | null): boolean {
   try {
-    return Boolean(localStorage.getItem(STORAGE_KEY));
+    return Boolean(localStorage.getItem(getScopedStorageKey(scopeKey)));
   } catch {
     return false;
   }
 }
 
-export function loadPortalState(): PortalState {
+export function loadPortalState(scopeKey?: string | null): PortalState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getScopedStorageKey(scopeKey));
     if (!raw) return SEED_PORTAL_STATE;
     const parsed = JSON.parse(raw) as Partial<PortalState>;
     const venue = { ...SEED_PORTAL_STATE.venue, ...(parsed.venue ?? {}) };
@@ -190,6 +320,7 @@ export function loadPortalState(): PortalState {
       categories: Array.isArray(parsed.categories) ? parsed.categories : SEED_PORTAL_STATE.categories,
       menuItems: Array.isArray(parsed.menuItems) ? parsed.menuItems : [],
       specials: Array.isArray(parsed.specials) ? parsed.specials : [],
+      ...(parsed.googleReview ? { googleReview: parsed.googleReview } : {}),
       adMonetization: {
         ...SEED_PORTAL_STATE.adMonetization,
         ...(parsed.adMonetization ?? {}),
@@ -199,9 +330,11 @@ export function loadPortalState(): PortalState {
     if (
       cleaned.promotions.length !== assembled.promotions.length ||
       cleaned.menuItems.length !== assembled.menuItems.length ||
-      cleaned.specials.length !== assembled.specials.length
+      cleaned.specials.length !== assembled.specials.length ||
+      JSON.stringify(cleaned.categories) !== JSON.stringify(assembled.categories) ||
+      cleaned.adMonetization.rotationRatioLabel !== assembled.adMonetization.rotationRatioLabel
     ) {
-      savePortalState(cleaned);
+      savePortalState(cleaned, scopeKey);
     }
     return cleaned;
   } catch {
@@ -209,17 +342,17 @@ export function loadPortalState(): PortalState {
   }
 }
 
-export function savePortalState(state: PortalState): void {
+export function savePortalState(state: PortalState, scopeKey?: string | null): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(getScopedStorageKey(scopeKey), JSON.stringify(state));
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export async function clearAllPortalStorage(): Promise<void> {
+export async function clearAllPortalStorage(scopeKey?: string | null): Promise<void> {
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(getScopedStorageKey(scopeKey));
     const db = await openMediaDB();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');

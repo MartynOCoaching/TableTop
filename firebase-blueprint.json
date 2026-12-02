@@ -156,6 +156,45 @@
           "type": "string",
           "maxLength": 60
         },
+        "googleReview": {
+          "type": "object",
+          "properties": {
+            "connected": { "type": "boolean" },
+            "sourceMode": { "type": "string", "enum": ["google_oauth", "manual"] },
+            "businessName": { "type": "string", "maxLength": 140 },
+            "placeId": { "type": "string", "maxLength": 160 },
+            "formattedAddress": { "type": "string", "maxLength": 240 },
+            "reviewUrl": { "type": "string", "maxLength": 500 },
+            "connectedGoogleEmail": { "type": "string", "maxLength": 200 },
+            "headline": { "type": "string", "maxLength": 120 },
+            "subheadline": { "type": "string", "maxLength": 200 },
+            "posterMediaUrl": { "type": "string", "maxLength": 1000 },
+            "posterMediaAssetId": { "type": "string", "maxLength": 128 },
+            "linkedPromotionId": { "type": "string", "maxLength": 128 },
+            "updatedAt": { "type": "string", "maxLength": 60 }
+          },
+          "required": [
+            "connected",
+            "sourceMode",
+            "businessName",
+            "placeId",
+            "formattedAddress",
+            "reviewUrl",
+            "connectedGoogleEmail",
+            "headline",
+            "subheadline",
+            "posterMediaUrl",
+            "posterMediaAssetId",
+            "linkedPromotionId",
+            "updatedAt"
+          ]
+        },
+        "publicDisplayKey": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdByUid": {
           "type": "string",
           "minLength": 1,
@@ -424,6 +463,29 @@
         "price": {
           "type": "number"
         },
+        "options": {
+          "type": "array",
+          "description": "Optional selectable variants (e.g. sizes) with label text and option price.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "price": {
+                "type": "number"
+              }
+            },
+            "required": ["id", "label", "price"]
+          }
+        },
         "mediaUrl": {
           "type": "string",
           "maxLength": 1000
@@ -533,6 +595,10 @@
         },
         "sortOrder": {
           "type": "integer"
+        },
+        "returnTimerSec": {
+          "type": "integer",
+          "description": "Seconds before full-screen daily special auto-returns to the specials list (3-300s)."
         },
         "createdAt": {
           "type": "string",
@@ -682,6 +748,15 @@
           "type": "string",
           "enum": ["active", "paused"]
         },
+        "kioskToken": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "pairedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
         "sortOrder": {
           "type": "integer"
         },
@@ -789,6 +864,642 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "KioskLinkRecord": {
+      "title": "Paired Tabletop Hardware Link",
+      "description": "High-entropy capability link connecting a paired physical tabletop screen to its venue display feed and live active/paused status without PII.",
+      "type": "object",
+      "properties": {
+        "kioskToken": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayKey": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "locationZone": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "orientation": {
+          "type": "string",
+          "enum": ["portrait-9-16", "landscape-10"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientContactEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "kioskToken",
+        "clientId",
+        "displayKey",
+        "deviceId",
+        "deviceName",
+        "locationZone",
+        "orientation",
+        "status",
+        "createdByUid",
+        "clientContactEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KioskDisplayRecord": {
+      "title": "Public Venue Display Feed",
+      "description": "PII-free read-only venue display snapshot keyed by unguessable displayKey containing promotions, menu, options, specials, and Google Review display fields.",
+      "type": "object",
+      "properties": {
+        "displayKey": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "venueName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "venueTagline": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "accentTheme": {
+          "type": "string",
+          "enum": ["amber", "emerald", "crimson", "slate"]
+        },
+        "adProgramOptedIn": {
+          "type": "boolean"
+        },
+        "creditPerUnitMonthly": {
+          "type": "number"
+        },
+        "rotationRatioLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "adActiveSince": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "lastPublishedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "promotions": {
+          "type": "array"
+        },
+        "categories": {
+          "type": "array"
+        },
+        "menuItems": {
+          "type": "array"
+        },
+        "specials": {
+          "type": "array"
+        },
+        "googleReview": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "displayKey",
+        "clientId",
+        "createdByUid",
+        "venueName",
+        "venueTagline",
+        "accentTheme",
+        "adProgramOptedIn",
+        "creditPerUnitMonthly",
+        "rotationRatioLabel",
+        "adActiveSince",
+        "lastPublishedAt",
+        "promotions",
+        "categories",
+        "menuItems",
+        "specials",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KioskNetworkAdsSnapshot": {
+      "title": "Public Network Ads Snapshot",
+      "description": "Single read-only document carrying active Super Admin network ads for opted-in tabletop kiosks without collection listing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ads": {
+          "type": "array"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ads", "updatedByUid", "updatedAt"]
+    },
+    "KioskGamesSnapshot": {
+      "title": "Public Tabletop Games Snapshot",
+      "description": "Single read-only document carrying Super Admin game store availability and venue targeting for tabletop kiosks without collection listing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "games": {
+          "type": "array"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "games", "updatedByUid", "updatedAt"]
+    },
+    "TriviaQuestionRecord": {
+      "title": "Trivia Question",
+      "description": "Master trivia question table record with category, prompt, four answer choices, correct answer letter, and difficulty level.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoryId": {
+          "type": "string",
+          "enum": [
+            "general-knowledge",
+            "movies-entertainment",
+            "sports-recreation",
+            "music-pop-culture",
+            "food-drink"
+          ]
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "answerA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "answerB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "answerC": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "answerD": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "correctAnswer": {
+          "type": "string",
+          "enum": ["A", "B", "C", "D"]
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"]
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "categoryId",
+        "question",
+        "answerA",
+        "answerB",
+        "answerC",
+        "answerD",
+        "correctAnswer",
+        "difficulty",
+        "sortOrder",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KioskTriviaQuestionsSnapshot": {
+      "title": "Public Tabletop Trivia Questions Snapshot",
+      "description": "Single read-only document carrying the active trivia question bank for paired tabletop kiosks without collection listing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "questions": {
+          "type": "array"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "questions", "updatedByUid", "updatedAt"]
+    },
+    "MediaBlobRecord": {
+      "title": "Cloud Media Blob",
+      "description": "Persistent cloud-stored media asset or chunked manifest keyed by high-entropy capability ID so uploaded images and videos survive deployments and work across all dashboards and tabletop kiosks.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["image", "video"]
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 900000
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "byteSize": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "createdByUid",
+        "mimeType",
+        "mediaKind",
+        "dataUrl",
+        "chunkCount",
+        "byteSize",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MediaBlobChunkRecord": {
+      "title": "Cloud Media Blob Chunk",
+      "description": "Ordered base64 data slice for larger uploaded media assets split across subcollection documents under 1MB.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[0-9]+$"
+        },
+        "mediaId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 700000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "mediaId", "createdByUid", "index", "data", "createdAt"]
+    },
+    "TriviaNightChallengeRecord": {
+      "title": "Trivia Night Challenge",
+      "description": "Venue-scoped multi-device Trivia Night challenge configuration scheduled or launched from the Client Portal.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientContactEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "categoryId": {
+          "type": "string",
+          "enum": [
+            "all",
+            "general-knowledge",
+            "movies-entertainment",
+            "sports-recreation",
+            "music-pop-culture",
+            "food-drink"
+          ]
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["all", "easy", "medium", "hard"]
+        },
+        "answerTimeSec": {
+          "type": "integer"
+        },
+        "questionCount": {
+          "type": "integer"
+        },
+        "breakAfterQuestions": {
+          "type": "integer"
+        },
+        "breakDurationSec": {
+          "type": "integer"
+        },
+        "startTimeIso": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "live", "completed"]
+        },
+        "questionIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "clientId",
+        "createdByUid",
+        "clientContactEmail",
+        "title",
+        "categoryId",
+        "difficulty",
+        "answerTimeSec",
+        "questionCount",
+        "breakAfterQuestions",
+        "breakDurationSec",
+        "startTimeIso",
+        "status",
+        "questionIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TriviaNightTeamRecord": {
+      "title": "Trivia Night Team Analytics Record",
+      "description": "Registered Trivia Night team record capturing team name, player count, per-player gender and age range demographics, and challenge performance.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientContactEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "teamName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "playerCount": {
+          "type": "integer"
+        },
+        "players": {
+          "type": "array"
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "score": {
+          "type": "integer"
+        },
+        "correctCount": {
+          "type": "integer"
+        },
+        "answeredCount": {
+          "type": "integer"
+        },
+        "joinedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "challengeId",
+        "challengeTitle",
+        "clientId",
+        "createdByUid",
+        "clientContactEmail",
+        "teamName",
+        "playerCount",
+        "players",
+        "deviceId",
+        "deviceName",
+        "score",
+        "correctCount",
+        "answeredCount",
+        "joinedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -832,9 +1543,49 @@
       "schema": { "$ref": "#/entities/DeviceScreenRecord" },
       "description": "Assigned tabletop display screens attached to a client account."
     },
+    "/clientAccounts/{clientId}/triviaNightChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/TriviaNightChallengeRecord" },
+      "description": "Venue-scoped Trivia Night challenges configured by the client."
+    },
+    "/clientAccounts/{clientId}/triviaNightTeams/{teamId}": {
+      "schema": { "$ref": "#/entities/TriviaNightTeamRecord" },
+      "description": "Stored Trivia Night team entries with player gender/age demographics and scores for analytics."
+    },
     "/networkAds/{adId}": {
       "schema": { "$ref": "#/entities/AdminNetworkAd" },
       "description": "Super Admin managed sponsored ad creatives distributed to opted-in client displays."
+    },
+    "/kioskLinks/{kioskToken}": {
+      "schema": { "$ref": "#/entities/KioskLinkRecord" },
+      "description": "High-entropy capability link mapping a paired physical tabletop screen to its venue display key and active/paused status."
+    },
+    "/kioskDisplays/{displayKey}": {
+      "schema": { "$ref": "#/entities/KioskDisplayRecord" },
+      "description": "PII-free venue display payload served read-only to paired tabletop displays."
+    },
+    "/kioskNetworkAds/{feedId}": {
+      "schema": { "$ref": "#/entities/KioskNetworkAdsSnapshot" },
+      "description": "Single public snapshot document ('active') providing active sponsored network ads to opted-in tabletop kiosks."
+    },
+    "/kioskGames/{feedId}": {
+      "schema": { "$ref": "#/entities/KioskGamesSnapshot" },
+      "description": "Single public snapshot document ('active') providing Super Admin game store settings to paired tabletop kiosks."
+    },
+    "/triviaQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/TriviaQuestionRecord" },
+      "description": "Master trivia question bank managed by Super Admins across all 5 trivia categories."
+    },
+    "/kioskTriviaQuestions/{feedId}": {
+      "schema": { "$ref": "#/entities/KioskTriviaQuestionsSnapshot" },
+      "description": "Single public snapshot document ('active') providing published trivia questions to paired tabletop kiosks."
+    },
+    "/mediaBlobs/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaBlobRecord" },
+      "description": "PII-free cloud media payloads keyed by unguessable high-entropy IDs with list disabled."
+    },
+    "/mediaBlobs/{mediaId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MediaBlobChunkRecord" },
+      "description": "Ordered base64 chunks for large uploaded media assets with list disabled."
     }
   }
 }

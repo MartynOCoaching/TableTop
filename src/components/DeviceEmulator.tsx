@@ -9,7 +9,14 @@ import {
   RectangleVertical,
   RotateCcw,
 } from 'lucide-react';
-import { AdminNetworkAd, DeviceFrame, EmulatorMode, PortalState } from '../types';
+import {
+  AdminNetworkAd,
+  DeviceFrame,
+  EmulatorMode,
+  PortalState,
+  StoreGameRecord,
+  TriviaQuestionRecord,
+} from '../types';
 import {
   evaluatePromotionSchedule,
   getPreviewTimestampForSchedule,
@@ -21,6 +28,8 @@ import { buildAttractSlides, TabletopScreen } from './TabletopScreen';
 interface DeviceEmulatorProps {
   state: PortalState;
   networkAds: AdminNetworkAd[];
+  games?: StoreGameRecord[];
+  triviaQuestions?: TriviaQuestionRecord[];
   mode: EmulatorMode;
   onModeChange: (mode: EmulatorMode) => void;
   focusedPromoId?: string | null;
@@ -32,6 +41,8 @@ interface DeviceEmulatorProps {
 export const DeviceEmulator: React.FC<DeviceEmulatorProps> = ({
   state,
   networkAds,
+  games = [],
+  triviaQuestions,
   mode,
   onModeChange,
   focusedPromoId,
@@ -103,6 +114,7 @@ export const DeviceEmulator: React.FC<DeviceEmulatorProps> = ({
               { id: 'menu', label: 'Menu' },
               { id: 'specials', label: 'Specials' },
               { id: 'ad-slot', label: 'Ad Slot' },
+              ...(games.length > 0 ? [{ id: 'games' as EmulatorMode, label: 'Games' }] : []),
             ] as { id: EmulatorMode; label: string }[]
           ).map((tab) => (
             <button
@@ -258,6 +270,8 @@ export const DeviceEmulator: React.FC<DeviceEmulatorProps> = ({
               <TabletopScreen
                 state={state}
                 networkAds={networkAds}
+                games={games}
+                triviaQuestions={triviaQuestions}
                 mode={mode}
                 onModeChange={onModeChange}
                 slideIndex={slideIndex}
@@ -266,6 +280,9 @@ export const DeviceEmulator: React.FC<DeviceEmulatorProps> = ({
                 focusedCategoryId={focusedCategoryId}
                 adIndex={adIndex}
                 onAdIndexChange={setAdIndex}
+                clientId={state.venue.clientId || 'demo_venue'}
+                deviceId="dashboard_preview"
+                deviceName="Dashboard Preview"
                 nowOverride={simulatedDate}
               />
             </div>

@@ -19,11 +19,13 @@ import {
   DailySpecial,
   DailySpecialRecord,
   DeviceScreenRecord,
+  GoogleReviewConfig,
   MediaAssetRecord,
   MediaKind,
   MenuCategory,
   MenuCategoryRecord,
   MenuItem,
+  MenuItemOption,
   MenuItemRecord,
   PortalState,
   PromotionItem,
@@ -36,6 +38,8 @@ import {
   MOCK_MENU_ITEM_IDS,
   MOCK_PROMOTION_IDS,
   MOCK_SPECIAL_IDS,
+  normalizeRotationRatioLabel,
+  SEED_PORTAL_STATE,
 } from '../data/seedData';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { buildDefaultDevices } from '../utils/devices';
@@ -61,6 +65,18 @@ export function sanitizeFirestoreId(raw: string, fallbackPrefix = 'item'): strin
     return `${fallbackPrefix}_${Date.now()}`;
   }
   return cleaned;
+}
+
+export function generatePublicDisplayKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `dsp_${hex}`;
+  }
+  const partA = Math.random().toString(36).slice(2, 12);
+  const partB = Math.random().toString(36).slice(2, 12);
+  return `dsp_${partA}${partB}`.slice(0, 28);
 }
 
 export function slugifyClientId(businessName: string): string {
@@ -92,6 +108,31 @@ function clampNumber(value: unknown, min: number, max: number, roundInt = false)
   return roundInt ? Math.round(bounded) : Math.round(bounded * 100) / 100;
 }
 
+function sanitizeGoogleReviewConfig(
+  gr: GoogleReviewConfig | undefined | null
+): GoogleReviewConfig | undefined {
+  if (!gr) return undefined;
+  return {
+    connected: Boolean(gr.connected),
+    sourceMode: gr.sourceMode === 'google_oauth' ? 'google_oauth' : 'manual',
+    businessName: clampString(gr.businessName, 140),
+    placeId: clampString(gr.placeId, 160),
+    formattedAddress: clampString(gr.formattedAddress, 240),
+    reviewUrl: clampUrl(gr.reviewUrl, 500),
+    connectedGoogleEmail: clampString(gr.connectedGoogleEmail, 200),
+    headline: clampString(gr.headline, 120),
+    subheadline: clampString(gr.subheadline, 200),
+    posterMediaUrl: clampUrl(gr.posterMediaUrl, 1000),
+    posterMediaAssetId: gr.posterMediaAssetId
+      ? sanitizeFirestoreId(gr.posterMediaAssetId, 'asset')
+      : '',
+    linkedPromotionId: gr.linkedPromotionId
+      ? sanitizeFirestoreId(gr.linkedPromotionId, 'promo')
+      : '',
+    updatedAt: clampString(gr.updatedAt, 60),
+  };
+}
+
 function toMillis(ts: unknown): number {
   if (ts instanceof Timestamp) return ts.toMillis();
   if (ts && typeof ts === 'object' && 'seconds' in ts) {
@@ -121,6 +162,13 @@ function buildMediaAssetsFromRecords(params: {
     label: string;
   }) => {
     if (!entry.url || entry.url.length > 1000) return;
+    const normalizedUrl =
+      entry.url.startsWith('/api/media/') &&
+      !entry.url.includes('mb=') &&
+      entry.rawAssetId.startsWith('mb_') &&
+      entry.rawAssetId.length >= 16
+        ? `${entry.url.split('?')[0]}?mb=${encodeURIComponent(entry.rawAssetId)}`.slice(0, 1000)
+        : entry.url;
     let candidateId = sanitizeFirestoreId(
       entry.rawAssetId || `media_${entry.sourceType}_${entry.sourceId}`,
       'media'
@@ -136,7 +184,7 @@ function buildMediaAssetsFromRecords(params: {
       clientId,
       createdByUid: uid,
       clientContactEmail: contactEmail,
-      url: entry.url,
+      url: normalizedUrl,
       kind: entry.kind,
       sourceType: entry.sourceType,
       sourceId: entry.sourceId,
@@ -204,19 +252,33 @@ async function syncSubcollectionDocs<T extends { id: string }>(params: {
   const colPath = `clientAccounts/${clientId}/${subcollectionName}`;
   const colRef = collection(db, 'clientAccounts', clientId, subcollectionName);
 
-  const q =
-    existingIdsQueryMode === 'admin-all'
-      ? query(colRef)
-      : existingIdsQueryMode === 'contactEmail'
-        ? query(colRef, where('clientContactEmail', '==', userEmail))
-        : query(colRef, where('createdByUid', '==', uid));
-
   const existingIds = new Set<string>();
-  try {
-    const snap = await getDocs(q);
-    snap.forEach((d) => existingIds.add(d.id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, colPath);
+  if (existingIdsQueryMode === 'admin-all') {
+    try {
+      const snap = await getDocs(query(colRef));
+      snap.forEach((d) => existingIds.add(d.id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, colPath);
+    }
+  } else {
+    const queries = [getDocs(query(colRef, where('createdByUid', '==', uid)))];
+    if (userEmail) {
+      queries.push(getDocs(query(colRef, where('clientContactEmail', '==', userEmail))));
+    }
+    const settled = await Promise.allSettled(queries);
+    let anySucceeded = false;
+    let firstError: unknown = null;
+    settled.forEach((result) => {
+      if (result.status === 'fulfilled') {
+        anySucceeded = true;
+        result.value.forEach((d) => existingIds.add(d.id));
+      } else if (!firstError) {
+        firstError = result.reason;
+      }
+    });
+    if (!anySucceeded && firstError) {
+      handleFirestoreError(firstError, OperationType.LIST, colPath);
+    }
   }
 
   const nextIds = new Set(records.map((r) => r.id));
@@ -278,6 +340,88 @@ async function syncSubcollectionDocs<T extends { id: string }>(params: {
   }
 }
 
+export async function propagateClientContactEmail(params: {
+  clientId: string;
+  contactEmail: string;
+  uid?: string;
+  isBootstrapAdmin?: boolean;
+}): Promise<void> {
+  const { clientId, uid, isBootstrapAdmin = false } = params;
+  const cleanEmail = params.contactEmail.trim().toLowerCase().slice(0, 200);
+  const kioskTokens = new Set<string>();
+
+  for (const subName of SUBCOLLECTIONS) {
+    const colPath = `clientAccounts/${clientId}/${subName}`;
+    const colRef = collection(db, 'clientAccounts', clientId, subName);
+
+    let docsToUpdate: Array<{ id: string; data: Record<string, unknown> }> = [];
+    if (isBootstrapAdmin) {
+      try {
+        const snap = await getDocs(query(colRef));
+        docsToUpdate = snap.docs.map((d) => ({
+          id: d.id,
+          data: d.data() as Record<string, unknown>,
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, colPath);
+      }
+    } else if (uid) {
+      try {
+        const snap = await getDocs(query(colRef, where('createdByUid', '==', uid)));
+        docsToUpdate = snap.docs.map((d) => ({
+          id: d.id,
+          data: d.data() as Record<string, unknown>,
+        }));
+      } catch {
+        docsToUpdate = [];
+      }
+    }
+
+    if (subName === 'devices') {
+      docsToUpdate.forEach(({ data }) => {
+        const token = typeof data.kioskToken === 'string' ? data.kioskToken.trim() : '';
+        if (token && token.length >= 16) {
+          kioskTokens.add(token);
+        }
+      });
+    }
+
+    const mismatched = docsToUpdate.filter(
+      ({ data }) =>
+        (typeof data.clientContactEmail === 'string'
+          ? data.clientContactEmail.trim().toLowerCase()
+          : '') !== cleanEmail
+    );
+
+    for (let i = 0; i < mismatched.length; i += 400) {
+      const chunk = mismatched.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.update(doc(db, 'clientAccounts', clientId, subName, item.id), {
+          clientContactEmail: cleanEmail,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, colPath);
+      }
+    }
+  }
+
+  if (kioskTokens.size > 0) {
+    await Promise.allSettled(
+      Array.from(kioskTokens).map((token) =>
+        updateDoc(doc(db, 'kioskLinks', token), {
+          clientContactEmail: cleanEmail,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+  }
+}
+
 export interface SyncClientTablesParams {
   uid: string;
   userEmail: string;
@@ -294,7 +438,9 @@ export async function syncClientTablesToFirestore(
   params: SyncClientTablesParams
 ): Promise<{
   clientId: string;
+  publicDisplayKey: string;
   resolvedPortalState: PortalState;
+  mediaAssets: MediaAssetRecord[];
   counts: {
     promotions: number;
     categories: number;
@@ -331,7 +477,7 @@ export async function syncClientTablesToFirestore(
   }
 
   const effectiveContactEmail = clampString(
-    params.contactEmail ?? existingClient?.contactEmail ?? userEmail,
+    params.contactEmail ?? (existingClient?.contactEmail || userEmail),
     200
   ).toLowerCase();
 
@@ -384,9 +530,10 @@ export async function syncClientTablesToFirestore(
   const accentTheme =
     resolvedPortalState.venue.accentTheme || existingClient?.accentTheme || 'amber';
   const rotationRatioLabel = clampString(
-    resolvedPortalState.adMonetization.rotationRatioLabel ||
-      existingClient?.rotationRatioLabel ||
-      '1 partner slot per 3 venue promos',
+    normalizeRotationRatioLabel(
+      resolvedPortalState.adMonetization.rotationRatioLabel ||
+        existingClient?.rotationRatioLabel
+    ),
     120
   );
   const adActiveSince = clampString(
@@ -401,6 +548,16 @@ export async function syncClientTablesToFirestore(
   );
   const effectiveStatus: ClientAccountStatus =
     params.status ?? existingClient?.status ?? 'active';
+
+  const effectiveGoogleReview = sanitizeGoogleReviewConfig(
+    resolvedPortalState.googleReview ?? existingClient?.googleReview
+  );
+  const publicDisplayKey =
+    existingClient?.publicDisplayKey &&
+    /^[a-zA-Z0-9_\-]+$/.test(existingClient.publicDisplayKey) &&
+    existingClient.publicDisplayKey.length >= 16
+      ? existingClient.publicDisplayKey
+      : generatePublicDisplayKey();
 
   // Step 1: Write parent clientAccounts/{clientId} FIRST so exists() succeeds in subcollection rules
   if (!existingClient) {
@@ -423,6 +580,8 @@ export async function syncClientTablesToFirestore(
         rotationRatioLabel,
         adActiveSince,
         lastPublishedAt,
+        publicDisplayKey,
+        ...(effectiveGoogleReview ? { googleReview: effectiveGoogleReview } : {}),
         createdByUid: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -448,6 +607,8 @@ export async function syncClientTablesToFirestore(
         rotationRatioLabel,
         adActiveSince,
         lastPublishedAt,
+        publicDisplayKey,
+        ...(effectiveGoogleReview ? { googleReview: effectiveGoogleReview } : {}),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -465,6 +626,8 @@ export async function syncClientTablesToFirestore(
         totalMonthlyBill: billing.totalMonthlyBill,
         adProgramOptedIn,
         lastPublishedAt,
+        publicDisplayKey,
+        ...(effectiveGoogleReview ? { googleReview: effectiveGoogleReview } : {}),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -537,6 +700,16 @@ export async function syncClientTablesToFirestore(
       const primaryCatId = categoryIds[0];
       const combinedCategoryName =
         clampString(categoryNames.join(', '), 80) || 'Uncategorized';
+      const sanitizedOptions: MenuItemOption[] = Array.isArray(item.options)
+        ? item.options
+            .map((opt, optIdx) => ({
+              id: sanitizeFirestoreId(opt.id, `opt_${optIdx + 1}`),
+              label: clampString(opt.label, 80),
+              price: clampNumber(opt.price, 0, 50000),
+            }))
+            .filter((opt) => opt.label.length > 0)
+            .slice(0, 30)
+        : [];
       return {
         id: sanitizeFirestoreId(item.id, `item_${index + 1}`),
         clientId,
@@ -550,6 +723,7 @@ export async function syncClientTablesToFirestore(
         description: clampString(item.description, 500),
         dietaryNotes: clampString(item.dietaryNotes, 120),
         price: clampNumber(item.price, 0, 50000),
+        options: sanitizedOptions,
         mediaUrl: clampUrl(item.mediaUrl, 1000),
         mediaAssetId: item.mediaAssetId
           ? sanitizeFirestoreId(item.mediaAssetId, 'asset')
@@ -582,6 +756,7 @@ export async function syncClientTablesToFirestore(
           : '',
       active: Boolean(special.active),
       sortOrder: Math.min(1000, index),
+      returnTimerSec: clampNumber(special.returnTimerSec ?? 15, 3, 300, true),
     }));
 
   const mediaAssets = buildMediaAssetsFromRecords({
@@ -609,6 +784,8 @@ export async function syncClientTablesToFirestore(
         device.orientation === 'landscape-10' ? 'landscape-10' : 'portrait-9-16',
       pairingCode: clampString(device.pairingCode, 24) || `TT-${1000 + index}`,
       status: device.status === 'paused' ? 'paused' : 'active',
+      kioskToken: device.kioskToken ? sanitizeFirestoreId(device.kioskToken, '') : '',
+      pairedAt: clampString(device.pairedAt, 60),
       sortOrder: Math.min(5000, index),
     }));
 
@@ -720,7 +897,13 @@ export async function syncClientTablesToFirestore(
 
   return {
     clientId,
+    publicDisplayKey,
     resolvedPortalState,
+    mediaAssets: mediaAssets.map((a) => ({
+      ...a,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    })),
     counts: {
       promotions: promotions.length,
       categories: categories.length,
@@ -753,29 +936,48 @@ export async function fetchClientTablesFromFirestore(params: {
     handleFirestoreError(err, OperationType.GET, clientPath);
   }
 
-  const listMode: 'admin-all' | 'createdBy' | 'contactEmail' = isBootstrapAdmin
-    ? 'admin-all'
-    : account!.createdByUid === uid
-      ? 'createdBy'
-      : 'contactEmail';
-
   const readSubcollection = async <T>(
     subName: (typeof SUBCOLLECTIONS)[number]
   ): Promise<T[]> => {
     const subPath = `clientAccounts/${clientId}/${subName}`;
     const colRef = collection(db, 'clientAccounts', clientId, subName);
-    const q =
-      listMode === 'admin-all'
-        ? query(colRef)
-        : listMode === 'contactEmail'
-          ? query(colRef, where('clientContactEmail', '==', userEmail))
-          : query(colRef, where('createdByUid', '==', uid));
-    try {
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, subPath);
+
+    if (isBootstrapAdmin) {
+      try {
+        const snap = await getDocs(query(colRef));
+        return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, subPath);
+      }
     }
+
+    const queries = [getDocs(query(colRef, where('createdByUid', '==', uid)))];
+    if (userEmail) {
+      queries.push(getDocs(query(colRef, where('clientContactEmail', '==', userEmail))));
+    }
+    const settled = await Promise.allSettled(queries);
+    const byId = new Map<string, T>();
+    let anySucceeded = false;
+    let firstError: unknown = null;
+
+    settled.forEach((result) => {
+      if (result.status === 'fulfilled') {
+        anySucceeded = true;
+        result.value.docs.forEach((d) => {
+          if (!byId.has(d.id)) {
+            byId.set(d.id, { ...(d.data() as T), id: d.id });
+          }
+        });
+      } else if (!firstError) {
+        firstError = result.reason;
+      }
+    });
+
+    if (!anySucceeded && firstError) {
+      handleFirestoreError(firstError, OperationType.LIST, subPath);
+    }
+
+    return Array.from(byId.values());
   };
 
   const [rawDevices, rawPromotions, categories, rawMenuItems, rawSpecials, rawMediaAssets] =
@@ -826,6 +1028,29 @@ export async function fetchClientTablesFromFirestore(params: {
   menuItems.sort((a, b) => a.sortOrder - b.sortOrder);
   specials.sort((a, b) => a.sortOrder - b.sortOrder);
   mediaAssets.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+
+  const targetContactEmail = (account?.contactEmail ?? '').trim().toLowerCase();
+  if (isBootstrapAdmin && targetContactEmail) {
+    const hasStaleEmail = [
+      ...devices,
+      ...promotions,
+      ...categories,
+      ...menuItems,
+      ...specials,
+      ...mediaAssets,
+    ].some(
+      (record) =>
+        (record.clientContactEmail ?? '').trim().toLowerCase() !== targetContactEmail
+    );
+    if (hasStaleEmail) {
+      void propagateClientContactEmail({
+        clientId,
+        contactEmail: targetContactEmail,
+        uid,
+        isBootstrapAdmin: true,
+      }).catch(() => null);
+    }
+  }
 
   return {
     account: account!,
@@ -881,6 +1106,15 @@ export function clientTablesToPortalState(bundle: ClientPortalTablesBundle): Por
         ).filter(Boolean)
       )
     );
+    const options: MenuItemOption[] = Array.isArray(m.options)
+      ? m.options
+          .map((opt, optIdx) => ({
+            id: sanitizeFirestoreId(opt.id, `opt_${optIdx + 1}`),
+            label: clampString(opt.label, 80),
+            price: clampNumber(opt.price, 0, 50000),
+          }))
+          .filter((opt) => opt.label.length > 0)
+      : [];
     return {
       id: m.id,
       categoryId: normalizedCategoryIds[0] ?? m.categoryId,
@@ -888,6 +1122,7 @@ export function clientTablesToPortalState(bundle: ClientPortalTablesBundle): Por
       name: m.name,
       description: m.description,
       price: m.price,
+      ...(options.length > 0 ? { options } : {}),
       dietaryNotes: m.dietaryNotes,
       mediaUrl: m.mediaUrl || undefined,
       mediaAssetId: m.mediaAssetId || undefined,
@@ -907,6 +1142,10 @@ export function clientTablesToPortalState(bundle: ClientPortalTablesBundle): Por
     mediaKind: s.mediaKind,
     mediaAssetId: s.mediaAssetId || undefined,
     active: s.active,
+    returnTimerSec:
+      typeof s.returnTimerSec === 'number'
+        ? clampNumber(s.returnTimerSec, 3, 300, true)
+        : undefined,
   }));
 
   const devices: TabletopDevice[] =
@@ -919,11 +1158,14 @@ export function clientTablesToPortalState(bundle: ClientPortalTablesBundle): Por
             d.orientation === 'landscape-10' ? 'landscape-10' : 'portrait-9-16',
           pairingCode: d.pairingCode,
           status: d.status === 'paused' ? 'paused' : 'active',
+          ...(d.kioskToken ? { kioskToken: d.kioskToken } : {}),
+          ...(d.pairedAt ? { pairedAt: d.pairedAt } : {}),
         }))
       : buildDefaultDevices(activeUnits);
 
   return {
     venue: {
+      clientId: account.id,
       name: account.businessName,
       tagline: account.tagline ?? '',
       unitCount: activeUnits,
@@ -936,12 +1178,160 @@ export function clientTablesToPortalState(bundle: ClientPortalTablesBundle): Por
     categories,
     menuItems,
     specials,
+    ...(account.googleReview ? { googleReview: account.googleReview } : {}),
     adMonetization: {
       optedIn: account.adProgramOptedIn,
       creditPerUnitMonthly: account.creditPerUnitMonthly ?? 1,
-      rotationRatioLabel:
-        account.rotationRatioLabel || '1 partner slot per 3 venue promos',
+      rotationRatioLabel: normalizeRotationRatioLabel(account.rotationRatioLabel),
       activeSince: account.adActiveSince || '2025-02-01',
     },
+  };
+}
+
+export function createUniqueClientId(businessName: string, uid: string): string {
+  const baseSlug = slugifyClientId(businessName).slice(0, 90);
+  const uidSuffix = uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase() || 'owner';
+  return sanitizeFirestoreId(`${baseSlug}_${uidSuffix}`, 'client');
+}
+
+export async function fetchClientAccountsForUser(
+  uid: string,
+  userEmail: string,
+  isBootstrapAdmin = false
+): Promise<ClientAccount[]> {
+  const colRef = collection(db, 'clientAccounts');
+  const cleanEmail = userEmail.trim().toLowerCase();
+
+  const queries = isBootstrapAdmin
+    ? [getDocs(query(colRef))]
+    : [
+        getDocs(query(colRef, where('ownerUid', '==', uid))),
+        getDocs(query(colRef, where('createdByUid', '==', uid))),
+      ];
+  if (!isBootstrapAdmin && cleanEmail) {
+    queries.push(getDocs(query(colRef, where('contactEmail', '==', cleanEmail))));
+  }
+
+  const settled = await Promise.allSettled(queries);
+  const byId = new Map<string, ClientAccount>();
+
+  settled.forEach((result) => {
+    if (result.status !== 'fulfilled') return;
+    result.value.docs.forEach((d) => {
+      const data = d.data() as ClientAccount;
+      const id = data.id || d.id;
+      if (!byId.has(id)) {
+        byId.set(id, { ...data, id });
+      }
+    });
+  });
+
+  const rows = Array.from(byId.values());
+  rows.sort((a, b) => toMillis(b.updatedAt || b.createdAt) - toMillis(a.updatedAt || a.createdAt));
+  return rows;
+}
+
+export async function loadOrProvisionClientWorkspace(params: {
+  uid: string;
+  userEmail: string;
+  displayName?: string | null;
+  preferredClientId?: string | null;
+  pendingVenueName?: string | null;
+  isBootstrapAdmin?: boolean;
+}): Promise<{
+  clientId: string;
+  publicDisplayKey?: string;
+  accounts: ClientAccount[];
+  portalState: PortalState;
+  mediaAssets: MediaAssetRecord[];
+  createdNew: boolean;
+}> {
+  const cleanEmail = params.userEmail.trim().toLowerCase();
+  const isBootstrapAdmin = Boolean(params.isBootstrapAdmin);
+  const accounts = await fetchClientAccountsForUser(
+    params.uid,
+    cleanEmail,
+    isBootstrapAdmin
+  );
+
+  const selectedAccount =
+    (params.preferredClientId
+      ? accounts.find((acc) => acc.id === params.preferredClientId)
+      : undefined) ?? accounts[0];
+
+  if (selectedAccount) {
+    const bundle = await fetchClientTablesFromFirestore({
+      clientId: selectedAccount.id,
+      uid: params.uid,
+      userEmail: cleanEmail,
+      isBootstrapAdmin,
+    });
+    const rawPortalState = clientTablesToPortalState(bundle);
+    return {
+      clientId: selectedAccount.id,
+      publicDisplayKey: bundle.account.publicDisplayKey,
+      accounts,
+      mediaAssets: bundle.mediaAssets,
+      portalState: {
+        ...rawPortalState,
+        venue: {
+          ...rawPortalState.venue,
+          clientId: selectedAccount.id,
+        },
+      },
+      createdNew: false,
+    };
+  }
+
+  const fallbackPrefix = cleanEmail.split('@')[0]?.replace(/[._-]+/g, ' ').trim();
+  const initialVenueName =
+    clampString(params.pendingVenueName, 120) ||
+    clampString(params.displayName ? `${params.displayName}'s Venue` : '', 120) ||
+    clampString(fallbackPrefix ? `${fallbackPrefix} Venue` : '', 120) ||
+    'My Venue';
+
+  const newClientId = createUniqueClientId(initialVenueName, params.uid);
+  const initialState: PortalState = {
+    ...SEED_PORTAL_STATE,
+    venue: {
+      ...SEED_PORTAL_STATE.venue,
+      clientId: newClientId,
+      name: initialVenueName,
+      tagline: 'Tabletop Venue Experience',
+      unitCount: 0,
+      lastPublishedAt: new Date().toISOString(),
+    },
+  };
+
+  const syncResult = await syncClientTablesToFirestore({
+    uid: params.uid,
+    userEmail: cleanEmail,
+    isAdmin: false,
+    isBootstrapAdmin,
+    clientId: newClientId,
+    contactEmail: cleanEmail,
+    status: 'active',
+    portalState: initialState,
+  });
+
+  const refreshedAccounts = await fetchClientAccountsForUser(
+    params.uid,
+    cleanEmail,
+    isBootstrapAdmin
+  );
+
+  return {
+    clientId: syncResult.clientId,
+    publicDisplayKey: syncResult.publicDisplayKey,
+    accounts: refreshedAccounts,
+    mediaAssets: syncResult.mediaAssets,
+    portalState: {
+      ...syncResult.resolvedPortalState,
+      venue: {
+        ...syncResult.resolvedPortalState.venue,
+        clientId: syncResult.clientId,
+      },
+    },
+    createdNew: true,
   };
 }
